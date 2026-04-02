@@ -3,21 +3,53 @@ from openai import OpenAI
 import os
 from dotenv import load_dotenv
 import json
+import re
 
-# Load environment variables
 load_dotenv()
 
 app = Flask(__name__)
 
-# OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-# Load restaurant data
+# 📄 Your restaurant knowledge (VERY IMPORTANT)
 with open("data/restaurant_faq.txt", "r", encoding="utf-8") as f:
     context = f.read()
 
-# In-memory booking storage
 bookings = []
+
+state = {
+    "active": False,
+    "date": None,
+    "time": None,
+    "people": None
+}
+
+
+# 🔧 Basic extraction (only for control, not reply)
+def extract_info(msg):
+    msg = msg.lower()
+
+    date = None
+    time = None
+    people = None
+
+    if "tomorrow" in msg:
+        date = "tomorrow"
+    elif "today" in msg:
+        date = "today"
+
+    time_match = re.search(r'(\d{1,2})\s?(am|pm)', msg)
+    if time_match:
+        hour = int(time_match.group(1))
+        if time_match.group(2) == "pm" and hour != 12:
+            hour += 12
+        time = f"{hour:02d}:00"
+
+    people_match = re.search(r'\b\d+\b', msg)
+    if people_match:
+        people = people_match.group()
+
+    return date, time, people
 
 
 @app.route("/")
@@ -28,104 +60,143 @@ def home():
 @app.route("/chat", methods=["POST"])
 def chat():
     user_message = request.json.get("message", "").strip()
-    user_message_lower = user_message.lower()
+    msg = user_message.lower()
 
-    # 🌍 STEP 1: Detect language automatically
-    lang_prompt = f"""
-    Detect the language of this message.
-    Return only 'en' or 'fi'.
-
-    Message: {user_message}
-    """
-
+    # 🧠 STEP 1: Detect intent using LLM
     try:
-        lang_response = client.chat.completions.create(
+        intent_res = client.chat.completions.create(
             model="gpt-4.1-mini",
-            messages=[{"role": "user", "content": lang_prompt}],
+            messages=[{
+                "role": "user",
+                "content": f"""
+                Classify intent of this message into one of:
+                - booking
+                - general
+
+                Message: {user_message}
+
+                Return ONLY one word.
+                """
+            }],
             temperature=0
         )
 
-        language = lang_response.choices[0].message.content.strip().lower()
-        if language not in ["en", "fi"]:
-            language = "en"
+        intent = intent_res.choices[0].message.content.strip().lower()
+
     except:
-        language = "en"
+        intent = "general"
 
-    # 🧠 STEP 2: Try booking extraction FIRST (if message contains number)
-    if any(char.isdigit() for char in user_message):
+    # 🔥 Activate booking if detected
+    if intent == "booking":
+        state["active"] = True
+
+    # =====================================
+    # 🔒 BOOKING FLOW (CONTROLLED)
+    # =====================================
+    if state["active"]:
+
+        # extract structured data
+        d, t, p = extract_info(msg)
+
+        if d:
+            state["date"] = d
+        if t:
+            state["time"] = t
+        if p:
+            state["people"] = p
+
+        # 🧠 Ask missing using LLM
+        if not state["date"] or not state["time"] or not state["people"]:
+
+            missing = []
+            if not state["date"]:
+                missing.append("date")
+            if not state["time"]:
+                missing.append("time")
+            if not state["people"]:
+                missing.append("number of people")
+
+            try:
+                response = client.chat.completions.create(
+                    model="gpt-4.1-mini",
+                    messages=[{
+                        "role": "user",
+                        "content": f"""
+                        You are a restaurant assistant.
+
+                        Ask the user politely for: {missing[0]}.
+
+                        Keep it short and natural.
+                        """
+                    }],
+                    temperature=0.7
+                )
+
+                reply = response.choices[0].message.content.strip()
+
+                return jsonify({"reply": reply})
+
+            except:
+                return jsonify({"reply": "Please provide missing details."})
+
+        # ✅ Confirm booking (LLM generated)
+        booking = {
+            "date": state["date"],
+            "time": state["time"],
+            "people": state["people"]
+        }
+
+        bookings.append(booking)
+
+        # reset
+        state["active"] = False
+        state["date"] = None
+        state["time"] = None
+        state["people"] = None
+
         try:
-            extraction_prompt = f"""
-            Extract booking details from the message.
-
-            Return ONLY JSON:
-            {{
-              "date": "",
-              "time": "",
-              "people": ""
-            }}
-
-            Message: {user_message}
-            """
-
-            extraction = client.chat.completions.create(
+            response = client.chat.completions.create(
                 model="gpt-4.1-mini",
-                messages=[{"role": "user", "content": extraction_prompt}],
-                temperature=0
+                messages=[{
+                    "role": "user",
+                    "content": f"""
+                    Confirm this reservation in a friendly way:
+
+                    Date: {booking['date']}
+                    Time: {booking['time']}
+                    People: {booking['people']}
+                    """
+                }],
+                temperature=0.7
             )
 
-            raw = extraction.choices[0].message.content.strip()
+            reply = response.choices[0].message.content.strip()
 
-            # Clean markdown if present
-            if raw.startswith("```"):
-                raw = raw.replace("```json", "").replace("```", "").strip()
-
-            booking_data = json.loads(raw)
-
-            bookings.append(booking_data)
-
-            return jsonify({
-                "reply": (
-                    f"✅ Booking confirmed!\n\n📅 Date: {booking_data['date']}\n⏰ Time: {booking_data['time']}\n👥 People: {booking_data['people']}"
-                    if language == "en"
-                    else f"✅ Varaus vahvistettu!\n\n📅 Päivä: {booking_data['date']}\n⏰ Aika: {booking_data['time']}\n👥 Henkilöt: {booking_data['people']}"
-                )
-            })
+            return jsonify({"reply": reply})
 
         except:
-            pass  # fallback if extraction fails
+            return jsonify({"reply": "Booking confirmed."})
 
-    # 📅 STEP 3: Booking intent (if no details yet)
-    if any(word in user_message_lower for word in [
-        "book", "reservation", "table",
-        "varaa", "varata", "pöytä"
-    ]):
-        return jsonify({
-            "reply": (
-                "📅 Please provide:\n- Date\n- Time\n- Number of people\n\nExample: Tomorrow 7pm for 2 people"
-                if language == "en"
-                else "📅 Anna varauksen tiedot:\n- Päivä\n- Aika\n- Henkilömäärä\n\nEsimerkki: Huomenna klo 19 kahdelle"
-            )
-        })
-
-    # 💬 STEP 4: Normal chatbot response
+    # =====================================
+    # 💬 GENERAL CHAT (LLM ONLY)
+    # =====================================
     try:
-        prompt = f"""
-        You are a professional restaurant assistant.
-
-        Detect the language of the user and respond in the SAME language.
-
-        Be friendly, short, and helpful.
-
-        Restaurant Info:
-        {context}
-
-        User: {user_message}
-        Assistant:
-        """
-
         response = client.chat.completions.create(
             model="gpt-4.1-mini",
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{
+                "role": "user",
+                "content": f"""
+                You are a professional restaurant assistant.
+
+                Use ONLY the information below:
+
+                {context}
+
+                Answer the user naturally and helpfully.
+
+                User: {user_message}
+                """
+            }],
             temperature=0.7
         )
 
@@ -134,12 +205,9 @@ def chat():
         return jsonify({"reply": reply})
 
     except:
-        return jsonify({
-            "reply": "⚠️ Something went wrong."
-        })
+        return jsonify({"reply": "⚠️ Error"})
 
 
-# 🔍 View bookings (for testing)
 @app.route("/bookings")
 def view_bookings():
     return jsonify(bookings)
