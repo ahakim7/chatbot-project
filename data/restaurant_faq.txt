@@ -1,0 +1,39 @@
+Restaurant Name: Arctic Bites
+
+Location:
+Rovaniemi, Finland
+
+Opening Hours:
+Monday to Friday: 10:00 - 22:00
+Saturday and Sunday: 12:00 - 23:00
+
+Menu:
+We offer a variety of dishes including grilled salmon, reindeer steak, vegan pasta, burgers, and desserts.
+
+Pricing:
+Main dishes range from €15 to €35.
+
+Services:
+- Dine-in available
+- Takeaway available
+- Reservations accepted
+
+FAQs:
+
+Q: What are your opening hours?
+A: We are open Monday to Friday from 10:00 to 22:00 and weekends from 12:00 to 23:00.
+
+Q: Where are you located?
+A: We are located in Rovaniemi, Finland.
+
+Q: Do you have vegetarian options?
+A: Yes, we offer vegetarian and vegan dishes.
+
+Q: Do I need a reservation?
+A: Reservations are recommended but not required.
+
+Q: Do you offer takeaway?
+A: Yes, takeaway is available.
+
+Q: What kind of food do you serve?
+A: We serve local and international cuisine including salmon, reindeer, and vegan dishes.
